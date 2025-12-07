@@ -264,7 +264,11 @@ Key models in `prisma/schema.prisma`:
 
 ## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+**⚠️ PROPRIETARY SOFTWARE - ALL RIGHTS RESERVED**
+
+This software is proprietary and confidential. Unauthorized copying, modification, distribution, or use of this software is strictly prohibited without explicit written permission from the copyright holder.
+
+See the [LICENSE](LICENSE) file for details.
 
 ## 🙏 Acknowledgments
 
