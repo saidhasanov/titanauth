@@ -1,0 +1,41 @@
+# Dependencies
+node_modules
+npm-debug.log
+
+# Build outputs
+dist
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+
+# Environment files (secrets)
+.env
+.env.*
+!.env.example
+
+# Git
+.git
+.gitignore
+
+# Docker
+Dockerfile*
+docker-compose*
+.docker
+
+# Tests
+test
+coverage
+*.spec.ts
+*.e2e-spec.ts
+
+# Documentation
+*.md
+docs
+
+# Misc
+.DS_Store
+*.log
+tmp

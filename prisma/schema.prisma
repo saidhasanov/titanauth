@@ -1,0 +1,428 @@
+// Auth API Service - Production-Ready Prisma Schema
+// Multi-tenant authentication/authorization system
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+model User {
+  id                String    @id @default(uuid())
+  email             String    @unique
+  passwordHash      String
+  name              String?
+  avatarUrl         String?
+  isEmailVerified   Boolean   @default(false)
+  emailVerifyToken  String?
+  emailVerifyExpiry DateTime?
+  passwordResetToken String?
+  passwordResetExpiry DateTime?
+  lastLoginAt       DateTime?
+  failedLoginAttempts Int     @default(0)
+  lockedUntil       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  // Relations
+  ownedOrganizations Organization[] @relation("OrganizationOwner")
+  memberships        OrganizationMember[]
+  sessions           Session[]
+  tokens             Token[]
+  mfaSettings        MfaSetting[]
+  auditLogs          AuditLog[]
+  oauthAccounts      OAuthAccount[]
+
+  @@index([email])
+  @@index([emailVerifyToken])
+  @@index([passwordResetToken])
+}
+
+// ============================================
+// OAUTH ACCOUNTS
+// ============================================
+
+model OAuthAccount {
+  id           String   @id @default(uuid())
+  userId       String
+  provider     String   // google, github, microsoft
+  providerId   String   // ID from the provider
+  accessToken  String?
+  refreshToken String?
+  expiresAt    DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerId])
+  @@index([userId])
+}
+
+// ============================================
+// ORGANIZATION (Multi-tenant structure)
+// ============================================
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+  ownerId   String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  owner     User                   @relation("OrganizationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members   OrganizationMember[]
+  projects  Project[]
+  auditLogs AuditLog[]
+  subscription Subscription?
+  payments     Payment[]
+
+  @@index([ownerId])
+  @@index([slug])
+}
+
+enum OrganizationRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+model OrganizationMember {
+  id             String           @id @default(uuid())
+  userId         String
+  organizationId String
+  role           OrganizationRole @default(MEMBER)
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  // Relations
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+}
+
+// ============================================
+// PROJECT (Client Application / Tenant)
+// ============================================
+
+model Project {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  slug           String
+  description    String?
+  
+  // Security & Config
+  allowedOrigins String[] @default([])
+  passwordPolicy Json     @default("{\"minLength\": 8, \"requireUppercase\": true, \"requireLowercase\": true, \"requireNumbers\": true, \"requireSpecialChars\": false}")
+  sessionConfig  Json     @default("{\"accessTokenTtl\": 900, \"refreshTokenTtl\": 604800, \"maxSessions\": 5}")
+  mfaRequired    Boolean  @default(false)
+  
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  apiKeys      ApiKey[]
+  sessions     Session[]
+  tokens       Token[]
+  auditLogs    AuditLog[]
+  webhooks     Webhook[]
+
+  @@unique([organizationId, slug])
+  @@index([organizationId])
+  @@index([slug])
+}
+
+
+// ============================================
+// API KEYS
+// ============================================
+
+model ApiKey {
+  id          String    @id @default(uuid())
+  projectId   String
+  name        String
+  keyHash     String    @unique  // Hashed API key for lookup
+  keyPrefix   String              // First 8 chars for identification (e.g., "pk_live_")
+  permissions String[]  @default(["read", "write"])
+  rateLimit   Int       @default(1000) // requests per minute
+  isActive    Boolean   @default(true)
+  lastUsedAt  DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([keyHash])
+  @@index([keyPrefix])
+}
+
+// ============================================
+// SESSIONS & TOKENS
+// ============================================
+
+model Session {
+  id          String    @id @default(uuid())
+  userId      String
+  projectId   String?
+  ipAddress   String?
+  userAgent   String?
+  deviceInfo  Json?
+  isActive    Boolean   @default(true)
+  lastActiveAt DateTime @default(now())
+  revokedAt   DateTime?
+  revokeReason String?
+  expiresAt   DateTime
+  createdAt   DateTime  @default(now())
+
+  // Relations
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tokens  Token[]
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([isActive])
+}
+
+enum TokenType {
+  ACCESS
+  REFRESH
+}
+
+enum TokenStatus {
+  ACTIVE
+  ROTATED   // Refresh token was used to get new tokens
+  REVOKED   // Explicitly revoked (logout, security)
+  EXPIRED   // Naturally expired
+}
+
+model Token {
+  id               String      @id @default(uuid())
+  userId           String
+  projectId        String?
+  sessionId        String?
+  type             TokenType
+  jti              String      @unique  // JWT ID for blacklisting
+  status           TokenStatus @default(ACTIVE)
+  expiresAt        DateTime
+  rotatedAt        DateTime?
+  revokedAt        DateTime?
+  revokeReason     String?
+  
+  // Refresh token rotation tracking
+  familyId         String?     // Groups tokens in the same rotation chain
+  replacedByTokenId String?    // Points to the new token after rotation
+  parentTokenId    String?     // Points to the token that was rotated
+  
+  createdAt        DateTime    @default(now())
+
+  // Relations
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  session Session? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([jti])
+  @@index([familyId])
+  @@index([status])
+  @@index([type, status])
+}
+
+// ============================================
+// MFA (Multi-Factor Authentication)
+// ============================================
+
+enum MfaType {
+  TOTP       // Time-based OTP (Google Authenticator, Authy)
+  EMAIL_OTP  // Email-based OTP
+  SMS_OTP    // SMS-based OTP (future)
+}
+
+model MfaSetting {
+  id            String   @id @default(uuid())
+  userId        String
+  type          MfaType
+  secret        String?  // Encrypted TOTP secret
+  isEnabled     Boolean  @default(false)
+  isVerified    Boolean  @default(false)  // True after first successful verification
+  backupCodes   Json?    // Hashed backup codes: ["hash1", "hash2", ...]
+  lastUsedAt    DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, type])
+  @@index([userId])
+}
+
+// ============================================
+// AUDIT LOGS
+// ============================================
+
+enum AuditAction {
+  // Auth events
+  USER_REGISTERED
+  USER_LOGIN_SUCCESS
+  USER_LOGIN_FAILED
+  USER_LOGOUT
+  USER_EMAIL_VERIFIED
+  
+  // Password events
+  PASSWORD_CHANGED
+  PASSWORD_RESET_REQUESTED
+  PASSWORD_RESET_COMPLETED
+  
+  // MFA events
+  MFA_ENABLED
+  MFA_DISABLED
+  MFA_VERIFIED
+  MFA_FAILED
+  MFA_BACKUP_CODE_USED
+  
+  // Session events
+  SESSION_CREATED
+  SESSION_REVOKED
+  TOKEN_REFRESHED
+  TOKEN_REVOKED
+  SUSPICIOUS_TOKEN_REUSE
+  
+  // Organization events
+  ORGANIZATION_CREATED
+  ORGANIZATION_UPDATED
+  ORGANIZATION_DELETED
+  MEMBER_INVITED
+  MEMBER_REMOVED
+  MEMBER_ROLE_CHANGED
+  
+  // Project events
+  PROJECT_CREATED
+  PROJECT_UPDATED
+  PROJECT_DELETED
+  
+  // API Key events
+  API_KEY_CREATED
+  API_KEY_REVOKED
+  API_KEY_USED
+  
+  // Security events
+  ACCOUNT_LOCKED
+  ACCOUNT_UNLOCKED
+  SECURITY_ALERT
+}
+
+enum AuditSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+model AuditLog {
+  id             String        @id @default(uuid())
+  userId         String?
+  projectId      String?
+  organizationId String?
+  action         AuditAction
+  severity       AuditSeverity @default(INFO)
+  
+  // Request context
+  ipAddress      String?
+  userAgent      String?
+  requestId      String?
+  
+  // Event details
+  metadata       Json?         // Action-specific details
+  previousValue  Json?         // For update operations
+  newValue       Json?         // For update operations
+  
+  createdAt      DateTime      @default(now())
+
+  // Relations
+  user         User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  project      Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([organizationId])
+  @@index([action])
+  @@index([severity])
+  @@index([createdAt])
+  @@index([ipAddress])
+}
+
+// ============================================
+// WEBHOOKS
+// ============================================
+
+model Webhook {
+  id              String    @id @default(uuid())
+  projectId       String
+  name            String
+  url             String
+  secret          String    // HMAC signing secret
+  events          String[]  // Array of event names to subscribe to
+  isActive        Boolean   @default(true)
+  lastTriggeredAt DateTime?
+  successCount    Int       @default(0)
+  failureCount    Int       @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  // Relations
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([isActive])
+}
+
+// ============================================
+// PAYMENTS & SUBSCRIPTIONS
+// ============================================
+
+model Subscription {
+  id                   String    @id @default(uuid())
+  organizationId       String    @unique
+  stripeCustomerId     String?
+  stripeSubscriptionId String?   @unique
+  plan                 String    // 'basic', 'medium', 'ultra'
+  status               String    // 'active', 'trialing', 'past_due', 'canceled'
+  trialEndsAt          DateTime?
+  currentPeriodEnd     DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+model Payment {
+  id              String   @id @default(uuid())
+  organizationId  String
+  stripePaymentId String   @unique
+  amount          Decimal
+  currency        String
+  status          String   // 'succeeded', 'failed'
+  createdAt       DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+}
